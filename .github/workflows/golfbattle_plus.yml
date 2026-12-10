@@ -1,0 +1,240 @@
+name: build-golfbattle-plus
+
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 20
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install deps
+        run: brew install cmake
+
+      - name: Build Dobby (iOS arm64)
+        run: |
+          set -e
+          git clone --depth 1 --recursive https://github.com/jmpews/Dobby.git /tmp/Dobby
+          cd /tmp/Dobby
+          mkdir -p build-ios && cd build-ios
+          cmake .. \
+            -DCMAKE_SYSTEM_NAME=iOS \
+            -DCMAKE_SYSTEM_PROCESSOR=arm64 \
+            -DCMAKE_OSX_ARCHITECTURES=arm64 \
+            -DCMAKE_OSX_SYSROOT=iphoneos \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0 \
+            -DCMAKE_BUILD_TYPE=Release
+          make -j$(sysctl -n hw.ncpu)
+          mkdir -p "$GITHUB_WORKSPACE/vendor"
+          find . -name "libdobby.a" -exec cp {} "$GITHUB_WORKSPACE/vendor/" \;
+          find /tmp/Dobby -name "dobby.h" -exec cp {} "$GITHUB_WORKSPACE/vendor/" \;
+
+      - name: Write main.mm
+        run: |
+          cat > main.mm <<'MAINMM'
+          // language: Objective-C++ / C++, file: main.mm
+          // target: iOS 15+, arm64
+          // goal: Ghost Button Bridge for iOSGods
+
+          #import <UIKit/UIKit.h>
+          #import <Foundation/Foundation.h>
+          #import <objc/runtime.h>
+          #include <dlfcn.h>
+          #include <string.h>
+
+          static NSString *g_logPath = nil;
+          static void SetupLogFile() {
+              NSArray *paths = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES);
+              g_logPath = [[paths objectAtIndex:0] stringByAppendingPathComponent:@"Lunar_Log.txt"];
+              [[NSFileManager defaultManager] removeItemAtPath:g_logPath error:nil];
+          }
+
+          static void LogToFile(NSString *format, ...) {
+              va_list args; va_start(args, format);
+              NSString *msg = [[NSString alloc] initWithFormat:format arguments:args];
+              va_end(args);
+              NSLog(@"[LN] %@", msg);
+              if (!g_logPath) return;
+              NSString *line = [NSString stringWithFormat:@"[LN] %@\n", msg];
+              NSFileHandle *fh = [NSFileHandle fileHandleForWritingAtPath:g_logPath];
+              if (fh) { [fh seekToEndOfFile]; [fh writeData:[line dataUsingEncoding:NSUTF8StringEncoding]]; [fh closeFile]; }
+              else { [line writeToFile:g_logPath atomically:YES encoding:NSUTF8StringEncoding error:nil]; }
+          }
+
+          // === ENCONTRA O BOTÃO DO IOSGODS E DISPARA A AÇÃO ===
+          static void trigger_iosgods_action() {
+              for (UIWindow *w in [UIApplication sharedApplication].windows) {
+                  if (![NSStringFromClass([w class]) containsString:@"GameGodWindow"]) continue;
+                  
+                  // Procura o texto "Hole In One"
+                  for (UIView *sub in w.subviews) {
+                      if ([sub isKindOfClass:[UITableView class]]) {
+                          UITableView *table = (UITableView *)sub;
+                          for (NSInteger s = 0; s < [table numberOfSections]; s++) {
+                              for (NSInteger r = 0; r < [table numberOfRowsInSection:s]; r++) {
+                                  NSIndexPath *ip = [NSIndexPath indexPathForRow:r inSection:s];
+                                  UITableViewCell *cell = [table cellForRowAtIndexPath:ip];
+                                  
+                                  for (UIView *v in cell.contentView.subviews) {
+                                      if ([v isKindOfClass:[UILabel class]] && [((UILabel *)v).text containsString:@"Hole In One"]) {
+                                          LogToFile(@"[Ghost] Hole In One encontrado! A disparar...");
+                                          [table.delegate tableView:table didSelectRowAtIndexPath:ip];
+                                          [table deselectRowAtIndexPath:ip animated:YES];
+                                          return;
+                                      }
+                                  }
+                              }
+                          }
+                      }
+                  }
+              }
+          }
+
+          // === O BOTÃO FANTASMA ===
+          @interface GhostButton : UIButton
+          @end
+
+          @implementation GhostButton
+          - (void)layoutSubviews {
+              [super layoutSubviews];
+              self.backgroundColor = [UIColor clearColor];
+              self.alpha = 0.01; // Invisível mas clicável
+          }
+          @end
+
+          // === MENU L COM O BOTÃO FANTASMA ===
+          @interface LunarMenuWindow : UIWindow
+          @property (nonatomic, strong) UIButton* toggle;
+          @property (nonatomic, strong) UIView*   panel;
+          @property (nonatomic, strong) GhostButton* ghost;
+          @property (nonatomic, strong) NSTimer* ghostTimer;
+          @end
+
+          @implementation LunarMenuWindow
+          - (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
+              UIView *hitView = [super hitTest:point withEvent:event];
+              // Permite clicar no botão fantasma, no toggle e no painel
+              if (hitView == self.ghost || hitView == self.toggle || [hitView isDescendantOfView:self.panel]) return hitView;
+              if (hitView == self || hitView == self.rootViewController.view) return nil;
+              return hitView;
+          }
+
+          - (instancetype)init {
+              if ((self = [super initWithFrame:UIScreen.mainScreen.bounds])) {
+                  self.windowLevel = UIWindowLevelAlert + 100; // Fica ACIMA do iOSGods
+                  self.backgroundColor = UIColor.clearColor;
+                  self.rootViewController = [[UIViewController alloc] init];
+                  self.rootViewController.view.backgroundColor = [UIColor clearColor];
+
+                  // Criar Botão Fantasma
+                  self.ghost = [GhostButton buttonWithType:UIButtonTypeCustom];
+                  [self.ghost addTarget:self action:@selector(ghostTapped) forControlEvents:UIControlEventTouchUpInside];
+                  [self.rootViewController.view addSubview:self.ghost];
+
+                  self.toggle = [UIButton buttonWithType:UIButtonTypeSystem];
+                  self.toggle.frame = CGRectMake(20, 100, 56, 56);
+                  self.toggle.layer.cornerRadius = 28;
+                  self.toggle.backgroundColor = [UIColor colorWithWhite:0 alpha:0.75];
+                  [self.toggle setTitle:@"L" forState:UIControlStateNormal];
+                  [self.toggle setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
+                  [self.toggle addTarget:self action:@selector(togglePanel) forControlEvents:UIControlEventTouchUpInside];
+                  [self.rootViewController.view addSubview:self.toggle];
+
+                  self.panel = [[UIView alloc] initWithFrame:CGRectMake(20, 170, 260, 180)];
+                  self.panel.backgroundColor = [UIColor colorWithWhite:0 alpha:0.88];
+                  self.panel.layer.cornerRadius = 12;
+                  self.panel.hidden = YES;
+                  [self.rootViewController.view addSubview:self.panel];
+
+                  UILabel* info = [[UILabel alloc] initWithFrame:CGRectMake(15, 15, 230, 140)];
+                  info.text = @"⚡ GHOST BUTTON ATIVO:\n\nO botão invisível está a cobrir o 'Hole In One'. O AutoTouch agora vai clicar nele.";
+                  info.numberOfLines = 0;
+                  info.textColor = UIColor.whiteColor;
+                  info.font = [UIFont systemFontOfSize:12];
+                  [self.panel addSubview:info];
+
+                  // Timer para mover o botão fantasma para cima do iOSGods
+                  self.ghostTimer = [NSTimer scheduledTimerWithTimeInterval:0.5 target:self selector:@selector(updateGhostPosition) userInfo:nil repeats:YES];
+              }
+              return self;
+          }
+
+          - (void)ghostTapped {
+              LogToFile(@"[Ghost] Botão fantasma clicado! A disparar iOSGods...");
+              trigger_iosgods_action();
+          }
+
+          - (void)updateGhostPosition {
+              // Procura o label "Hole In One" no iOSGods
+              for (UIWindow *w in [UIApplication sharedApplication].windows) {
+                  if (![NSStringFromClass([w class]) containsString:@"GameGodWindow"]) continue;
+                  for (UIView *sub in w.subviews) {
+                      if ([sub isKindOfClass:[UITableView class]]) {
+                          UITableView *table = (UITableView *)sub;
+                          for (NSInteger s = 0; s < [table numberOfSections]; s++) {
+                              for (NSInteger r = 0; r < [table numberOfRowsInSection:s]; r++) {
+                                  NSIndexPath *ip = [NSIndexPath indexPathForRow:r inSection:s];
+                                  UITableViewCell *cell = [table cellForRowAtIndexPath:ip];
+                                  
+                                  for (UIView *v in cell.contentView.subviews) {
+                                      if ([v isKindOfClass:[UILabel class]] && [((UILabel *)v).text containsString:@"Hole In One"]) {
+                                          // Converte as coordenadas do iOSGods para o nosso ecrã
+                                          CGRect rect = [v convertRect:v.bounds toView:nil];
+                                          self.ghost.frame = CGRectInset(rect, -10, -10);
+                                          self.ghost.hidden = NO;
+                                          return;
+                                      }
+                                  }
+                              }
+                          }
+                      }
+                  }
+              }
+              self.ghost.hidden = YES;
+          }
+
+          - (void)togglePanel { self.panel.hidden = !self.panel.hidden; }
+          @end
+
+          __attribute__((constructor))
+          static void on_load() {
+              SetupLogFile();
+              LogToFile(@"loaded");
+              
+              dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 4 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+                  static LunarMenuWindow* menu = nil;
+                  menu = [[LunarMenuWindow alloc] init];
+                  menu.hidden = NO;
+                  LogToFile(@"menu ready");
+              });
+          }
+          MAINMM
+
+      - name: Compile dylib (xcrun)
+        run: |
+          set -e
+          xcrun -sdk iphoneos clang++ \
+            -arch arm64 \
+            -miphoneos-version-min=15.0 \
+            -fobjc-arc \
+            -fblocks \
+            -std=c++17 \
+            -Ivendor -I. \
+            -dynamiclib -o golfcheat.dylib \
+            main.mm \
+            vendor/libdobby.a \
+            -framework Foundation \
+            -framework UIKit \
+            -Wl,-undefined,dynamic_lookup
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: golfbattle-plus-build
+          path: golfcheat.dylib
+          retention-days: 30
